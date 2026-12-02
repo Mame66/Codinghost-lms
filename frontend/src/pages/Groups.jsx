@@ -85,9 +85,11 @@ const EMPTY_FORM = {
     titre: '', lieu: '', ville: 'Thionville', audience: 'ENFANT',
     teacherId: '', supervisorId: '',
     statut: 'INSCRIPTION', format: 'OFFLINE', type: 'GROUPE',
+    meetUrl: '',
 };
 
-const FormFields = ({ form, setForm, teachers }) => {
+// lockAdminFields : un enseignant ne change ni le nom, ni le public, ni les enseignants du groupe
+const FormFields = ({ form, setForm, teachers, lockAdminFields = false }) => {
     const set = (field) => (e) => setForm(prev => ({ ...prev, [field]: e.target.value }));
     return (
         <div style={s.formGrid}>
@@ -95,9 +97,10 @@ const FormFields = ({ form, setForm, teachers }) => {
                 <label style={s.fl}>Public *</label>
                 <div style={{ display: 'flex', gap: '8px' }}>
                     {Object.values(AUDIENCES).map(a => (
-                        <button key={a.key} type="button"
+                        <button key={a.key} type="button" disabled={lockAdminFields}
                                 onClick={() => setForm(prev => ({ ...prev, audience: a.key }))}
                                 style={{
+                                    ...(lockAdminFields ? { cursor: 'not-allowed', opacity: form.audience === a.key ? 1 : 0.5 } : {}),
                                     flex: 1, padding: '10px', borderRadius: '10px', cursor: 'pointer', fontFamily: 'inherit',
                                     fontWeight: 800, fontSize: '13px', textAlign: 'left',
                                     border: `2px solid ${form.audience === a.key ? a.color : '#E5E0F5'}`,
@@ -112,8 +115,9 @@ const FormFields = ({ form, setForm, teachers }) => {
             </div>
             <div style={{ ...s.fg, gridColumn: '1/-1' }}>
                 <label style={s.fl}>Titre *</label>
-                <input style={s.fi} placeholder="ex: 2025 Python Samedi 10H"
-                       value={form.titre} onChange={set('titre')} />
+                <input style={{ ...s.fi, ...(lockAdminFields ? s.fiLocked : {}) }} placeholder="ex: 2025 Python Samedi 10H"
+                       value={form.titre} onChange={set('titre')} readOnly={lockAdminFields} />
+                {lockAdminFields && <span style={{ fontSize: '11px', color: '#9CA3AF' }}>Seul un administrateur peut renommer un groupe.</span>}
             </div>
             <div style={s.fg}>
                 <label style={s.fl}>Type</label>
@@ -144,6 +148,14 @@ const FormFields = ({ form, setForm, teachers }) => {
                     <option value="HYBRIDE">Hybride</option>
                 </select>
             </div>
+            {form.format !== 'OFFLINE' && (
+                <div style={{ ...s.fg, gridColumn: '1/-1' }}>
+                    <label style={s.fl}>Lien Google Meet</label>
+                    <input style={s.fi} placeholder="https://meet.google.com/abc-defg-hij"
+                           value={form.meetUrl || ''} onChange={set('meetUrl')} />
+                    <span style={{ fontSize: '11px', color: '#9CA3AF' }}>Lien de l'événement récurrent créé dans l'agenda contact@codinghost.fr. Visible uniquement par les élèves de ce groupe.</span>
+                </div>
+            )}
             <div style={s.fg}>
                 <label style={s.fl}>Statut</label>
                 <select style={s.fi} value={form.statut} onChange={set('statut')}>
@@ -155,14 +167,14 @@ const FormFields = ({ form, setForm, teachers }) => {
             </div>
             <div style={s.fg}>
                 <label style={s.fl}>Enseignant</label>
-                <select style={s.fi} value={form.teacherId} onChange={set('teacherId')}>
+                <select style={{ ...s.fi, ...(lockAdminFields ? s.fiLocked : {}) }} value={form.teacherId} onChange={set('teacherId')} disabled={lockAdminFields}>
                     <option value="">— Aucun —</option>
                     {teachers.map(t => <option key={t.id} value={t.id}>{t.prenom} {t.nom}</option>)}
                 </select>
             </div>
             <div style={s.fg}>
                 <label style={s.fl}>Superviseur</label>
-                <select style={s.fi} value={form.supervisorId} onChange={set('supervisorId')}>
+                <select style={{ ...s.fi, ...(lockAdminFields ? s.fiLocked : {}) }} value={form.supervisorId} onChange={set('supervisorId')} disabled={lockAdminFields}>
                     <option value="">— Aucun —</option>
                     {teachers.map(t => <option key={t.id} value={t.id}>{t.prenom} {t.nom}</option>)}
                 </select>
@@ -195,7 +207,9 @@ export default function Groups() {
     const [saving, setSaving]                 = useState(false);
 
     const [form, setForm] = useState({ ...EMPTY_FORM });
-    const canAdd = ['ADMIN', 'TEACHER'].includes(user?.role);
+    const isAdmin = user?.role === 'ADMIN';
+    const canAdd  = isAdmin;                                   // créer un groupe : administrateur
+    const canEdit = ['ADMIN', 'TEACHER'].includes(user?.role); // modifier ses groupes : enseignant aussi
 
     useEffect(() => { fetchGroups(); fetchTeachers(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -220,6 +234,7 @@ export default function Groups() {
         statut:       g.statut                     || 'INSCRIPTION',
         format:       g.format                     || 'OFFLINE',
         type:         g.type                       || 'GROUPE',
+        meetUrl:      g.meetUrl                    || '',
     });
 
     const buildPayload = () => ({
@@ -232,6 +247,7 @@ export default function Groups() {
         statut:       form.statut,
         format:       form.format,
         type:         form.type,
+        meetUrl:      (form.meetUrl || '').trim() || null,
     });
 
     const handleAdd = async () => {
@@ -453,7 +469,7 @@ export default function Groups() {
                                     </td>
                                     <td style={s.td}>
                                         <div style={{ display:'flex', gap:'6px' }}>
-                                            {canAdd && <ActionBtn icon="edit" color="#5B2EE8" bg="#EDE8FF" onClick={() => openEdit(g)} title="Modifier" />}
+                                            {canEdit && <ActionBtn icon="edit" color="#5B2EE8" bg="#EDE8FF" onClick={() => openEdit(g)} title="Modifier" />}
                                             <ActionBtn icon="arrow_right" color="#008060" bg="#ECFDF5" onClick={() => navigate(`/groups/${g.id}`)} title="Ouvrir le groupe" />
                                             {user?.role === 'ADMIN' && <ActionBtn icon="trash" color="#CC0033" bg="#FFF0F0" borderColor="#FFD0D0" onClick={() => handleDelete(g.id, g.titre)} title="Supprimer" />}
                                         </div>
@@ -497,7 +513,7 @@ export default function Groups() {
                             <span style={{ background:'#EDE8FF', color:'#5B2EE8', padding:'3px 10px', borderRadius:'6px', fontSize:'12px', fontWeight:'800' }}>#{selectedGroup.id}</span>
                             <span style={{ fontFamily:'sans-serif', fontSize:'15px', fontWeight:'800', color:'#1A1040' }}>{selectedGroup.titre}</span>
                         </div>
-                        <FormFields form={form} setForm={setForm} teachers={teachers} />
+                        <FormFields form={form} setForm={setForm} teachers={teachers} lockAdminFields={!isAdmin} />
                         <div style={s.modalFoot}>
                             <button style={s.btnO} onClick={() => setShowEdit(false)}>Annuler</button>
                             <button style={{ ...s.btnP, opacity: saving ? 0.65 : 1 }} onClick={handleEdit} disabled={saving}>
@@ -525,6 +541,7 @@ export default function Groups() {
                                 { icon:'user',         label:'Superviseur',val: selectedGroup.supervisor ? `${selectedGroup.supervisor.prenom} ${selectedGroup.supervisor.nom}` : '—' },
                                 { icon:'check_circle', label:'Statut',     val: statusConfig[selectedGroup.statut]?.label },
                                 { icon:'globe',        label:'Format',     val: formatConfig[selectedGroup.format]?.label },
+                                ...(selectedGroup.meetUrl ? [{ icon:'globe', label:'Google Meet', val: <a href={selectedGroup.meetUrl} target="_blank" rel="noopener noreferrer" style={{ color:'#1A73E8', fontWeight:700 }}>Rejoindre</a> }] : []),
                             ].map((item, i) => (
                                 <div key={i} style={s.groupDetailItem}>
                                     <div style={{ display:'flex', alignItems:'center', gap:'5px', marginBottom:'4px' }}>
@@ -601,6 +618,7 @@ const s = {
     fg:             { display:'flex', flexDirection:'column', gap:'5px', marginBottom:'4px' },
     fl:             { fontSize:'11px', fontWeight:'700', color:'#6B7280', textTransform:'uppercase', letterSpacing:'0.5px' },
     fi:             { padding:'10px 12px', border:'1.5px solid #E5E0F5', borderRadius:'9px', fontSize:'13px', color:'#1A1040', outline:'none', background:'#F8F6FF', fontFamily:'inherit' },
+    fiLocked:       { background:'#F3F4F6', color:'#6B7280', cursor:'not-allowed' },
     groupDetails:   { display:'grid', gridTemplateColumns:'repeat(3,1fr)', gap:'10px', marginBottom:'20px' },
     groupDetailItem:{ background:'#F8F6FF', borderRadius:'10px', padding:'12px' },
     gdLabel:        { fontSize:'11px', fontWeight:'800', color:'#9CA3AF', textTransform:'uppercase' },

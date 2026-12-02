@@ -5,6 +5,19 @@ const { protect, adminOnly, allowRoles } = require('../middleware/authMiddleware
 const prisma = require('../lib/prisma');
 const { uniqueLogin, genPassword, placeholderEmail, isPlaceholderEmail } = require('../lib/credentials');
 const { sendWelcomeEmail, sendSafe } = require('../services/emailService');
+const { myGroupIds, canSeeStudent, assertOwnGroups } = require('../lib/scope');
+
+// Filtre « élèves visibles » : groupes de l'enseignant (ids) + public éventuel
+const enrolledWhere = (ids, audience) => {
+    const cond = {
+        ...(AUDIENCES.includes(audience) ? { group: { audience } } : {}),
+        ...(ids === null ? {} : { groupId: { in: ids } }),
+    };
+    return Object.keys(cond).length ? { enrollments: { some: cond } } : {};
+};
+// Un enseignant ne voit que les inscriptions dans ses groupes
+const onlyMyEnrollments = (student, ids) =>
+    (ids === null || !student?.enrollments ? student : { ...student, enrollments: student.enrollments.filter(e => ids.includes(e.groupId)) });
 
 const canEdit = allowRoles('ADMIN', 'TEACHER');
 const staff   = allowRoles('ADMIN', 'TEACHER', 'TEACHER_VIEW');
@@ -91,6 +104,13 @@ const createStudent = async (data) => {
     return { ...result, login, plainPassword, groupId };
 };
 
+// Un enseignant ne crée / n'inscrit des élèves QUE dans un de ses groupes
+const assertTeacherGroup = async (user, groupId) => {
+    if (user.role === 'ADMIN') return;
+    if (!groupId) throw Object.assign(new Error('Choisissez un de vos groupes pour cet élève'), { status: 400 });
+    await assertOwnGroups(user, [groupId]);
+};
+
 const sendWelcome = async ({ prenom, nom, email, parentEmail, parentNom, login, password, groupId }) => {
     const dest = parentEmail || (email && !isPlaceholderEmail(email) ? email : null);
     if (!dest) return false;
@@ -113,9 +133,15 @@ const sendWelcome = async ({ prenom, nom, email, parentEmail, parentNom, login, 
 router.get('/', protect, staff, async (req, res) => {
     try {
         const { audience } = req.query;
-        let where = {};
-        if (AUDIENCES.includes(audience)) where = { enrollments: { some: { group: { audience } } } };
-        else if (audience === 'NONE')     where = { enrollments: { none: {} } };
+        const ids = await myGroupIds(req.user);
+        let where;
+        if (audience === 'NONE') {
+            // élèves sans groupe : réservé à l'administrateur
+            if (ids !== null) return res.json([]);
+            where = { enrollments: { none: {} } };
+        } else {
+            where = enrolledWhere(ids, audience);
+        }
 
         const students = await prisma.student.findMany({
             where,
@@ -125,7 +151,7 @@ router.get('/', protect, staff, async (req, res) => {
 
         // Le mot de passe en clair n'est visible que par ADMIN et TEACHER
         if (req.user.role === 'TEACHER_VIEW') students.forEach(s => { s.user.plainPassword = null; });
-        res.json(students);
+        res.json(students.map(s => onlyMyEnrollments(s, ids)));
     } catch (err) {
         res.status(500).json({ message: 'Erreur serveur', error: err.message });
     }
@@ -134,10 +160,11 @@ router.get('/', protect, staff, async (req, res) => {
 // GET /students/counts → nombre d'élèves par public (badges du menu)
 router.get('/counts', protect, staff, async (req, res) => {
     try {
+        const ids = await myGroupIds(req.user);
         const [enfants, adultes, sansGroupe] = await Promise.all([
-            prisma.student.count({ where: { enrollments: { some: { group: { audience: 'ENFANT' } } } } }),
-            prisma.student.count({ where: { enrollments: { some: { group: { audience: 'ADULTE' } } } } }),
-            prisma.student.count({ where: { enrollments: { none: {} } } }),
+            prisma.student.count({ where: enrolledWhere(ids, 'ENFANT') }),
+            prisma.student.count({ where: enrolledWhere(ids, 'ADULTE') }),
+            ids === null ? prisma.student.count({ where: { enrollments: { none: {} } } }) : 0,
         ]);
         res.json({ ENFANT: enfants, ADULTE: adultes, NONE: sansGroupe });
     } catch (err) {
@@ -152,7 +179,7 @@ router.get('/me', protect, async (req, res) => {
             where: { userId: req.user.id },
             include: {
                 user: { select: { id: true, nom: true, prenom: true, login: true, avatarUrl: true } },
-                enrollments: { include: { group: { select: { id: true, titre: true, audience: true, ville: true } } } },
+                enrollments: { include: { group: { select: { id: true, titre: true, audience: true, ville: true, format: true, meetUrl: true } } } },
             },
         });
         if (!student) return res.status(404).json({ message: 'Étudiant non trouvé' });
@@ -170,7 +197,9 @@ router.get('/:id', protect, staff, async (req, res) => {
             include: studentInclude,
         });
         if (!student) return res.status(404).json({ message: 'Étudiant non trouvé' });
-        res.json(student);
+        if (!(await canSeeStudent(req.user, student.id))) return res.status(403).json({ message: 'Cet élève n\'est pas dans vos groupes' });
+        if (req.user.role === 'TEACHER_VIEW') student.user.plainPassword = null;
+        res.json(onlyMyEnrollments(student, await myGroupIds(req.user)));
     } catch (err) {
         res.status(500).json({ message: 'Erreur serveur', error: err.message });
     }
@@ -181,6 +210,7 @@ router.get('/:id', protect, staff, async (req, res) => {
 // ═══════════════════════════════════════════════════════════
 router.post('/', protect, canEdit, async (req, res) => {
     try {
+        await assertTeacherGroup(req.user, req.body.groupId);
         const created = await createStudent(req.body);
         const emailSent = await sendWelcome({
             prenom: created.user.prenom, nom: created.user.nom,
@@ -215,6 +245,7 @@ router.post('/import', protect, canEdit, async (req, res) => {
     if (rows.length > 1000) return res.status(400).json({ message: '1000 lignes maximum par import' });
 
     try {
+        await assertTeacherGroup(req.user, groupId);
         let group = null;
         if (groupId) {
             group = await prisma.group.findUnique({ where: { id: groupId }, select: { id: true, titre: true } });
@@ -267,6 +298,7 @@ router.post('/import', protect, canEdit, async (req, res) => {
 
         res.status(201).json({ created, skipped, errors, total: rows.length });
     } catch (err) {
+        if (err.status) return res.status(err.status).json({ message: err.message });
         console.error('POST /students/import error:', err);
         res.status(500).json({ message: 'Erreur serveur', error: err.message });
     }
@@ -285,6 +317,23 @@ router.put('/:id/full', protect, canEdit, async (req, res) => {
             include: { user: true, enrollments: true },
         });
         if (!student) return res.status(404).json({ message: 'Étudiant non trouvé' });
+        if (!(await canSeeStudent(req.user, student.id))) return res.status(403).json({ message: 'Cet élève n\'est pas dans vos groupes' });
+        // Enseignant : changement de groupe seulement entre SES groupes
+        let groupChange = groupId;
+        if (groupId !== undefined && req.user.role !== 'ADMIN') {
+            const target = groupId ? parseInt(groupId) : null;
+            const current = student.enrollments.map(e => e.groupId);
+            if (target && current.includes(target)) {
+                groupChange = undefined; // déjà dans ce groupe : on ne touche pas aux autres inscriptions
+            } else {
+                try { await assertTeacherGroup(req.user, target); }
+                catch (e) { return res.status(e.status || 403).json({ message: e.message }); }
+                const mine = await myGroupIds(req.user);
+                if (current.some(g => !mine.includes(g))) {
+                    return res.status(403).json({ message: 'Cet élève est aussi dans le groupe d\'un autre enseignant : seul un administrateur peut changer ses groupes' });
+                }
+            }
+        }
 
         const realEmail = cleanStr(email);
         if (realEmail && await emailTaken(realEmail, student.userId)) {
@@ -318,8 +367,8 @@ router.put('/:id/full', protect, canEdit, async (req, res) => {
 
         // ✅ FIX : on ne touche à l'inscription QUE si le groupe change.
         // Avant : chaque enregistrement supprimait l'inscription ET tout l'historique de présences.
-        if (groupId !== undefined) {
-            const target = groupId ? parseInt(groupId) : null;
+        if (groupChange !== undefined) {
+            const target = groupChange ? parseInt(groupChange) : null;
             const current = student.enrollments.map(e => e.groupId);
             const unchanged = target ? (current.length === 1 && current[0] === target) : current.length === 0;
             if (!unchanged) {

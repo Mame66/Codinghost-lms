@@ -204,6 +204,7 @@ model Group {
   createdAt    DateTime    @default(now())
   ville  String?
   audience     Audience    @default(ENFANT)
+  meetUrl      String?     // lien Google Meet du cours en ligne
 
   enrollments  Enrollment[]
   courseGroups CourseGroup[]

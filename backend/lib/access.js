@@ -1,8 +1,10 @@
 // ════════════════════════════════════════════════════════════
-// Contrôles d'accès « élève » : un élève ne voit QUE les cours
-// des groupes dans lesquels il est inscrit.
+// Contrôles d'accès aux cours : un élève ne voit QUE les cours
+// des groupes dans lesquels il est inscrit ; un enseignant ceux
+// de ses groupes (voir lib/scope.js).
 // ════════════════════════════════════════════════════════════
 const prisma = require('./prisma');
+const { canSeeCourse } = require('./scope');
 
 const isStaff = (user) => ['ADMIN', 'TEACHER', 'TEACHER_VIEW'].includes(user?.role);
 
@@ -32,20 +34,19 @@ const studentCourseIds = async (userId) => {
     return [...new Set(cgs.map(c => c.courseId))];
 };
 
+// Personnel : l'administrateur voit tout, un enseignant seulement les cours de ses groupes
 const canAccessCourse = async (user, courseId) => {
-    if (isStaff(user)) return true;
+    if (isStaff(user)) return canSeeCourse(user, courseId);
     const ids = await studentCourseIds(user.id);
     return ids.includes(Number(courseId));
 };
 
 const canAccessModule = async (user, moduleId) => {
-    if (isStaff(user)) return true;
     const mod = await prisma.module.findUnique({ where: { id: Number(moduleId) }, select: { courseId: true } });
     return !!mod && canAccessCourse(user, mod.courseId);
 };
 
 const canAccessChapter = async (user, chapterId) => {
-    if (isStaff(user)) return true;
     const ch = await prisma.chapter.findUnique({ where: { id: Number(chapterId) }, select: { courseId: true } });
     return !!ch && canAccessCourse(user, ch.courseId);
 };

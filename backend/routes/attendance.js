@@ -5,6 +5,9 @@ const { sendAbsenceEmail, sendSafe } = require('../services/emailService');
 
 const prisma = require('../lib/prisma');
 const { isPlaceholderEmail } = require('../lib/credentials');
+const { myGroupIds, canSeeGroup, canSeeEnrollment } = require('../lib/scope');
+
+const NOT_MINE = { message: 'Ce groupe ne fait pas partie de vos groupes' };
 
 // ── Helper : envoyer email absence ───────────────────────
 const notifyAbsence = async (enrollmentId, date, prisma, req) => {
@@ -50,6 +53,7 @@ const notifyAbsence = async (enrollmentId, date, prisma, req) => {
 // GET présences d'un groupe
 router.get('/group/:groupId', protect, allowRoles('ADMIN', 'TEACHER', 'TEACHER_VIEW'), async (req, res) => {
     try {
+        if (!(await canSeeGroup(req.user, req.params.groupId))) return res.status(403).json(NOT_MINE);
         const enrollments = await prisma.enrollment.findMany({
             where: { groupId: parseInt(req.params.groupId) },
             include: {
@@ -73,6 +77,7 @@ router.get('/group/:groupId', protect, allowRoles('ADMIN', 'TEACHER', 'TEACHER_V
 router.post('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
     const { enrollmentId, date, statut } = req.body;
     try {
+        if (!(await canSeeEnrollment(req.user, enrollmentId))) return res.status(403).json(NOT_MINE);
         const dateObj = new Date(date);
         dateObj.setHours(0, 0, 0, 0);
         const nextDay = new Date(dateObj);
@@ -118,6 +123,15 @@ router.post('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
 router.post('/session', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
     const { groupId, date, presences } = req.body;
     try {
+        if (!Array.isArray(presences)) return res.status(400).json({ message: 'presences manquant' });
+        // toutes les inscriptions doivent appartenir aux groupes de l'enseignant
+        const mine = await myGroupIds(req.user);
+        if (mine !== null) {
+            if (groupId && !mine.includes(parseInt(groupId))) return res.status(403).json(NOT_MINE);
+            const ids = presences.map(p => parseInt(p.enrollmentId)).filter(Number.isFinite);
+            const ok = await prisma.enrollment.count({ where: { id: { in: ids }, groupId: { in: mine } } });
+            if (ok !== new Set(ids).size) return res.status(403).json(NOT_MINE);
+        }
         const results = [];
         const absents = [];
 
