@@ -77,6 +77,7 @@ export default function Course() {
     const [progress,    setProgress]    = useState({});
     const [copiedCode,  setCopiedCode]  = useState(false);
     const [viewing,     setViewing]     = useState(null);
+    const [meetGroups,  setMeetGroups]  = useState([]);   // groupes en ligne avec un lien Meet
 
     const [quizQuestions, setQuizQuestions] = useState([]);
     const [quizAnswers,   setQuizAnswers]   = useState({});
@@ -94,6 +95,7 @@ export default function Course() {
                 // ✅ fiche de l'élève connecté (avant : téléchargement de TOUS les élèves)
                 const st = await api.get('/students/me');
                 setStudentId(st.data.id);
+                setMeetGroups((st.data.enrollments || []).map(e => e.group).filter(g => g?.meetUrl && g.format !== 'OFFLINE'));
                 await loadAllProgress(res.data, st.data.id);
             } catch {}
         } catch (err) { console.error(err); }
@@ -191,6 +193,24 @@ export default function Course() {
     // ════════════════════════════════════════════════════════
     // LOADING
     // ════════════════════════════════════════════════════════
+    // Bandeau « Rejoindre le cours » (Google Meet) pour les groupes en ligne
+    const meetBanner = meetGroups.length > 0 && (
+        <div style={{ display:'flex', flexDirection:'column', gap:'10px', marginBottom:'20px', width:'100%', maxWidth:'900px' }}>
+            {meetGroups.map(g => (
+                <div key={g.id} style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:'12px', flexWrap:'wrap', background:'#EEF4FF', border:'1px solid #C7D8FB', borderRadius:'16px', padding:'14px 18px' }}>
+                    <div>
+                        <div style={{ fontWeight:800, fontSize:'15px', color:'#1A1040' }}>{isKid ? 'Ton cours en ligne' : 'Votre cours en ligne'}</div>
+                        <div style={{ fontSize:'13px', color:'#6B7280', marginTop:'2px' }}>{g.titre} · Google Meet</div>
+                    </div>
+                    <a href={g.meetUrl} target="_blank" rel="noopener noreferrer"
+                       style={{ display:'inline-flex', alignItems:'center', gap:'8px', background:'#1A73E8', color:'#fff', padding:'10px 18px', borderRadius:'12px', fontWeight:800, fontSize:'14px', textDecoration:'none' }}>
+                        <Ic name="play" size={14} color="#fff"/> {isKid ? 'Rejoindre mon cours' : 'Rejoindre le cours'}
+                    </a>
+                </div>
+            ))}
+        </div>
+    );
+
     if (loading) return (
         <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'60vh', flexDirection:'column', gap:'16px' }}>
             <div style={{ width:'40px', height:'40px', border:'3px solid #EDE8FF', borderTop:'3px solid #5B2EE8', borderRadius:'50%' }}/>
@@ -330,6 +350,7 @@ export default function Course() {
     if (view === 'home') {
         if (courses.length === 0) return (
             <div style={{ display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', height:'60vh', gap:'14px' }}>
+                {meetBanner}
                 <div style={{ width:'72px', height:'72px', background:'#F3F4F6', borderRadius:'20px', display:'flex', alignItems:'center', justifyContent:'center' }}>
                     <Ic name="book" size={34} color="#9CA3AF"/>
                 </div>
@@ -356,6 +377,7 @@ export default function Course() {
                     )}
                 </div>
 
+                {meetBanner}
                 <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(280px,1fr))', gap:'20px' }}>
                     {courses.map((course, idx) => {
                         const [c1, c2] = GRADIENTS[idx % GRADIENTS.length];

@@ -2,6 +2,7 @@ const express = require('express');
 const router  = express.Router();
 const { protect, allowRoles, adminOnly } = require('../middleware/authMiddleware');
 const prisma = require('../lib/prisma');
+const { isAdmin, myGroupIds, groupWhere, canSeeGroup } = require('../lib/scope');
 
 const staff   = allowRoles('ADMIN', 'TEACHER', 'TEACHER_VIEW');
 const canEdit = allowRoles('ADMIN', 'TEACHER');
@@ -10,11 +11,13 @@ const AUDIENCES = ['ENFANT', 'ADULTE'];
 const personSelect = { id: true, nom: true, prenom: true, avatarUrl: true };
 
 // GET /groups?audience=ENFANT|ADULTE
+// Enseignant : seulement les groupes où il donne cours (ou qu'il supervise)
 router.get('/', protect, staff, async (req, res) => {
     try {
         const { audience } = req.query;
+        const ids = await myGroupIds(req.user);
         const groups = await prisma.group.findMany({
-            where: AUDIENCES.includes(audience) ? { audience } : {},
+            where: { ...(AUDIENCES.includes(audience) ? { audience } : {}), ...groupWhere(ids) },
             include: {
                 teacher:    { select: personSelect },
                 supervisor: { select: personSelect },
@@ -33,6 +36,7 @@ router.get('/:id', protect, staff, async (req, res) => {
     const id = parseInt(req.params.id);
     if (!Number.isFinite(id)) return res.status(400).json({ message: 'Identifiant invalide' });
     try {
+        if (!(await canSeeGroup(req.user, id))) return res.status(403).json({ message: 'Ce groupe ne fait pas partie de vos groupes' });
         const group = await prisma.group.findUnique({
             where: { id },
             include: {
@@ -71,6 +75,7 @@ router.get('/:id', protect, staff, async (req, res) => {
 // GET /groups/:id/courses → cours du groupe avec modules et leçons
 router.get('/:id/courses', protect, staff, async (req, res) => {
     try {
+        if (!(await canSeeGroup(req.user, req.params.id))) return res.status(403).json({ message: 'Ce groupe ne fait pas partie de vos groupes' });
         const courseGroups = await prisma.courseGroup.findMany({
             where: { groupId: parseInt(req.params.id) },
             include: {
@@ -100,6 +105,19 @@ router.get('/:id/courses', protect, staff, async (req, res) => {
     }
 });
 
+// Lien Google Meet : uniquement https://meet.google.com/xxx-xxxx-xxx
+// (on refuse tout autre site : le lien est montré aux élèves)
+const cleanMeetUrl = (v) => {
+    const raw = String(v ?? '').trim();
+    if (!raw) return null;
+    let u;
+    try { u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`); } catch { return undefined; }
+    if (u.hostname !== 'meet.google.com' || !/^\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(u.pathname)) return undefined;
+    return `https://meet.google.com${u.pathname.toLowerCase()}`;
+};
+const badMeet  = (body) => body.meetUrl !== undefined && cleanMeetUrl(body.meetUrl) === undefined;
+const MEET_ERR = { message: 'Lien Google Meet invalide (format attendu : https://meet.google.com/abc-defg-hij)' };
+
 const buildData = (body) => {
     const ville = typeof body.ville === 'string' && body.ville.trim() ? body.ville.trim() : 'Thionville';
     return {
@@ -112,12 +130,14 @@ const buildData = (body) => {
         statut:       body.statut || 'INSCRIPTION',
         format:       body.format || 'OFFLINE',
         type:         body.type   || 'GROUPE',
+        ...(body.meetUrl !== undefined ? { meetUrl: cleanMeetUrl(body.meetUrl) } : {}),
     };
 };
 
-// POST /groups
-router.post('/', protect, canEdit, async (req, res) => {
+// POST /groups (admin : un enseignant ne crée pas de groupe)
+router.post('/', protect, adminOnly, async (req, res) => {
     if (!req.body.titre || !String(req.body.titre).trim()) return res.status(400).json({ message: 'Titre obligatoire' });
+    if (badMeet(req.body)) return res.status(400).json(MEET_ERR);
     try {
         const group = await prisma.group.create({ data: buildData(req.body) });
         res.status(201).json(group);
@@ -128,13 +148,26 @@ router.post('/', protect, canEdit, async (req, res) => {
 });
 
 // PUT /groups/:id
+// Enseignant : seulement ses groupes, et sans toucher au nom, au public
+// ni aux enseignants assignés (réservé à l'administrateur).
 router.put('/:id', protect, canEdit, async (req, res) => {
-    if (!req.body.titre || !String(req.body.titre).trim()) return res.status(400).json({ message: 'Titre obligatoire' });
+    const id = parseInt(req.params.id);
     try {
-        const data = buildData(req.body);
+        const existing = Number.isFinite(id) && await prisma.group.findUnique({ where: { id } });
+        if (!existing) return res.status(404).json({ message: 'Groupe non trouvé' });
+        if (!(await canSeeGroup(req.user, id))) return res.status(403).json({ message: 'Ce groupe ne fait pas partie de vos groupes' });
+
+        const admin = isAdmin(req.user);
+        const body = admin ? req.body : { ...req.body, titre: existing.titre, teacherId: existing.teacherId, supervisorId: existing.supervisorId, audience: existing.audience };
+        if (!body.titre || !String(body.titre).trim()) return res.status(400).json({ message: 'Titre obligatoire' });
+        if (!admin && req.body.titre !== undefined && String(req.body.titre).trim() !== existing.titre) {
+            return res.status(403).json({ message: 'Seul un administrateur peut renommer un groupe' });
+        }
+        if (badMeet(body)) return res.status(400).json(MEET_ERR);
+        const data = buildData(body);
         // Si le public n'est pas envoyé, on ne l'écrase pas
-        if (!AUDIENCES.includes(req.body.audience)) delete data.audience;
-        const group = await prisma.group.update({ where: { id: parseInt(req.params.id) }, data });
+        if (!AUDIENCES.includes(body.audience)) delete data.audience;
+        const group = await prisma.group.update({ where: { id }, data });
         res.json(group);
     } catch (err) {
         console.error('Erreur modification groupe:', err.message);

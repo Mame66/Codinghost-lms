@@ -11,6 +11,7 @@ const storage = require('../lib/storage');
 const { cleanupPaths, storageUsage } = require('../lib/courseFiles');
 const { sendHomeworkCorrectedEmail, sendSafe } = require('../services/emailService');
 const { isPlaceholderEmail } = require('../lib/credentials');
+const { courseGuard } = require('../lib/scope');
 
 const canEdit = allowRoles('ADMIN', 'TEACHER');
 const staff   = allowRoles('ADMIN', 'TEACHER', 'TEACHER_VIEW');
@@ -64,7 +65,7 @@ router.get('/storage', protect, staff, async (req, res) => {
 // ══════════════════════════════════════════════════════════
 
 // 1) demander une URL d'envoi
-router.post('/lessons/:id/upload-url', protect, canEdit, async (req, res) => {
+router.post('/lessons/:id/upload-url', protect, canEdit, courseGuard('chapter'), async (req, res) => {
     try {
         const chapterId = int(req.params.id);
         const lesson = chapterId && await prisma.chapter.findUnique({ where: { id: chapterId }, select: { id: true } });
@@ -76,7 +77,7 @@ router.post('/lessons/:id/upload-url', protect, canEdit, async (req, res) => {
 });
 
 // 2) enregistrer le fichier envoyé (ou un lien)
-router.post('/lessons/:id/resources', protect, canEdit, async (req, res) => {
+router.post('/lessons/:id/resources', protect, canEdit, courseGuard('chapter'), async (req, res) => {
     try {
         const chapterId = int(req.params.id);
         const lesson = chapterId && await prisma.chapter.findUnique({ where: { id: chapterId }, select: { id: true } });
@@ -110,7 +111,7 @@ router.post('/lessons/:id/resources', protect, canEdit, async (req, res) => {
 });
 
 // modifier (titre, visibilité)
-router.put('/resources/:id', protect, canEdit, async (req, res) => {
+router.put('/resources/:id', protect, canEdit, courseGuard('resource'), async (req, res) => {
     try {
         const data = {};
         if (req.body.titre !== undefined) {
@@ -132,7 +133,7 @@ router.put('/resources/:id', protect, canEdit, async (req, res) => {
 });
 
 // réordonner
-router.put('/lessons/:id/resources/reorder', protect, canEdit, async (req, res) => {
+router.put('/lessons/:id/resources/reorder', protect, canEdit, courseGuard('chapter'), async (req, res) => {
     const { orderedIds } = req.body;
     if (!Array.isArray(orderedIds)) return res.status(400).json({ message: 'orderedIds manquant' });
     try {
@@ -145,7 +146,7 @@ router.put('/lessons/:id/resources/reorder', protect, canEdit, async (req, res) 
 });
 
 // supprimer
-router.delete('/resources/:id', protect, canEdit, async (req, res) => {
+router.delete('/resources/:id', protect, canEdit, courseGuard('resource'), async (req, res) => {
     try {
         const r = await prisma.lessonResource.findUnique({ where: { id: int(req.params.id) || 0 } });
         if (!r) return res.status(404).json({ message: 'Ressource introuvable' });
@@ -160,11 +161,8 @@ router.get('/resources/:id/url', protect, async (req, res) => {
     try {
         const r = await prisma.lessonResource.findUnique({ where: { id: int(req.params.id) || 0 } });
         if (!r) return res.status(404).json({ message: 'Ressource introuvable' });
-        if (!isStaff(req.user)) {
-            if (r.visibility !== 'STUDENT' || !(await canAccessChapter(req.user, r.chapterId))) {
-                return res.status(403).json({ message: 'Accès refusé' });
-            }
-        }
+        if (!isStaff(req.user) && r.visibility !== 'STUDENT') return res.status(403).json({ message: 'Accès refusé' });
+        if (!(await canAccessChapter(req.user, r.chapterId))) return res.status(403).json({ message: 'Accès refusé' });
         if (r.kind === 'LINK') return res.json({ url: r.url, kind: 'LINK' });
         const download = req.query.download ? (r.fileName || 'fichier') : undefined;
         const url = await storage.createDownloadUrl(r.storagePath, { download });
@@ -354,7 +352,7 @@ router.get('/submissions', protect, staff, async (req, res) => {
 });
 
 // GET /content/lessons/:id/submissions → élèves concernés + leur rendu
-router.get('/lessons/:id/submissions', protect, staff, async (req, res) => {
+router.get('/lessons/:id/submissions', protect, staff, courseGuard('chapter'), async (req, res) => {
     try {
         const chapterId = int(req.params.id);
         const lesson = chapterId && await prisma.chapter.findUnique({ where: { id: chapterId }, select: { courseId: true } });

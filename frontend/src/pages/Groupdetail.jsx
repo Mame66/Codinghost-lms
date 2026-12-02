@@ -242,6 +242,12 @@ export default function GroupDetail({ groupId: groupIdProp, onBack: onBackProp }
                             {group.lieu && <span style={g.mChip}><Icon name="location" size={12} color="#6B7280" />{group.lieu}</span>}
                             <span style={g.mChip}><Icon name="users" size={12} color="#6B7280" />{enrollments.length} étudiant(s)</span>
                             <span style={g.mChip}><Icon name="book" size={12} color="#6B7280" />{courses.length} cours</span>
+                            {group.meetUrl && group.format !== 'OFFLINE' && (
+                                <a href={group.meetUrl} target="_blank" rel="noopener noreferrer"
+                                   style={{ ...g.mChip, background: '#1A73E8', borderColor: '#1A73E8', color: '#fff', fontWeight: 700, textDecoration: 'none' }}>
+                                    🎥 Rejoindre le cours (Google Meet)
+                                </a>
+                            )}
                         </div>
                     </div>
                 </div>

@@ -92,7 +92,7 @@ export default function Dashboard() {
     const allQuickActions = [
         { icon: 'add',        label: 'Élève enfant',       path: '/students/enfants', roles: ['ADMIN','TEACHER'] },
         { icon: 'add',        label: 'Élève adulte',       path: '/students/adultes', roles: ['ADMIN','TEACHER'] },
-        { icon: 'groups',     label: 'Nouveau groupe',     path: '/groups',    roles: ['ADMIN','TEACHER'] },
+        { icon: 'groups',     label: 'Nouveau groupe',     path: '/groups',    roles: ['ADMIN'] },
         { icon: 'teacher',    label: 'Enseignants',        path: '/teachers',  roles: ['ADMIN'] },
         { icon: 'attendance', label: 'Marquer présences',  path: '/attendance',roles: ['ADMIN','TEACHER'] },
         { icon: 'payments',   label: 'Gérer paiements',    path: '/payments',  roles: ['ADMIN'] },

@@ -157,3 +157,55 @@ Menu **Emails** (administrateurs et enseignants ; un enseignant ne voit que ses 
 - **Modèles** : 8 fournis, modifiables ; créer, dupliquer, supprimer.
 - **Envoyés** : historique avec le détail par destinataire (envoyé / erreur).
 - Raccourcis : bouton « Email aux parents » dans la fiche d'un groupe, icône ✉ dans la liste des élèves.
+
+---
+
+# Mise à jour — Accès des enseignants limité à leurs groupes
+
+Aucune migration de base de données : il suffit de déployer le backend (Railway) et le frontend (IONOS).
+
+Un compte **enseignant** (ou « enseignant lecture ») voit désormais uniquement :
+
+| Page | Ce qu'il voit |
+|---|---|
+| Groupes | Les groupes où il est **enseignant** ou **superviseur** |
+| Élèves | Les élèves inscrits dans ces groupes (pas les « sans groupe ») |
+| Cours | Les cours assignés à ses groupes, plus ceux qu'il a créés lui-même. Dans un cours partagé (ex. Roblox assigné à un groupe Python et à un groupe Roblox), il ne voit que **son** groupe |
+| Présences | Ses groupes uniquement |
+| Tableau de bord | Chiffres de ses groupes ; pas de chiffre d'affaires |
+
+Règles de modification pour un enseignant :
+- il **ne peut pas renommer** un groupe, ni changer son public ou ses enseignants ; il peut modifier le lieu, la ville, le format, le type et le statut de ses groupes ;
+- il **ne crée pas** de groupe (réservé à l'administrateur) ;
+- il crée / importe des élèves seulement dans un de ses groupes ;
+- quand il assigne un cours à des groupes, il ne touche qu'à ses propres groupes : les groupes des autres enseignants restent assignés.
+
+L'administrateur voit et modifie tout, comme avant. Un enseignant qui n'est assigné à aucun groupe ne voit rien : pensez à renseigner « Enseignant » ou « Superviseur » dans chaque groupe.
+
+---
+
+# Mise à jour — Lien Google Meet pour les cours en ligne
+
+**Une migration de base de données** (ajout d'une colonne, sans risque pour les données existantes).
+
+Ordre à respecter :
+
+```bash
+cd backend
+npx prisma migrate status      # doit lister 20261202230000_groupe_lien_meet comme « pending »
+npx prisma migrate deploy      # applique la migration
+npx prisma generate            # met à jour le client Prisma (en local)
+```
+
+Puis déployer le backend (Railway) et le frontend (IONOS). Déployez le backend **après** la migration : sinon la page des groupes renvoie une erreur.
+
+Utilisation :
+1. Dans l'agenda **contact@codinghost.fr**, créer un événement récurrent par groupe en ligne, avec visioconférence Google Meet.
+2. Copier le lien Meet (`https://meet.google.com/abc-defg-hij`).
+3. Dans le LMS, **Groupes → Modifier** : format « En ligne » ou « Hybride », puis coller le lien dans « Lien Google Meet ». Un enseignant peut le faire pour ses propres groupes.
+
+Ce qui s'affiche :
+- **Élève** : un bandeau « Rejoindre mon cours » en haut de ses cours ;
+- **Enseignant / admin** : un bouton « Rejoindre le cours (Google Meet) » sur la fiche du groupe.
+
+Seuls les liens `meet.google.com` sont acceptés, et le lien n'est visible que par les élèves inscrits dans le groupe.

@@ -3,6 +3,7 @@ const router  = express.Router();
 const { protect, allowRoles } = require('../middleware/authMiddleware');
 const prisma = require('../lib/prisma');
 const { studentCourseIds } = require('../lib/access');
+const { isScoped, myGroupIds, myCourseIds, courseWhere, courseGuard, assertOwnGroups } = require('../lib/scope');
 const { deleteChapters, deleteChaptersTx, pathsOfChapters, cleanupPaths } = require('../lib/courseFiles');
 
 const staff = allowRoles('ADMIN', 'TEACHER', 'TEACHER_VIEW');
@@ -42,6 +43,12 @@ const checkGroupsAudience = async (groupIds, audience) => {
     return `Ce cours est réservé aux ${label} : impossible de l'assigner à ${wrong.map(g => `« ${g.titre} »`).join(', ')}.`;
 };
 
+// Un enseignant ne voit, dans les groupes d'un cours, que les siens
+const onlyMyGroups = (course, groupIds) => {
+    if (groupIds === null || !course?.courseGroups) return course;
+    return { ...course, courseGroups: course.courseGroups.filter(cg => groupIds.includes(cg.groupId)) };
+};
+
 // ─────────────────────────────────────────────
 // COURS
 // ─────────────────────────────────────────────
@@ -78,12 +85,14 @@ router.get('/my', protect, async (req, res) => {
 router.get('/', protect, staff, async (req, res) => {
     try {
         const { audience } = req.query;
+        const groupIds = await myGroupIds(req.user);
+        const ids = await myCourseIds(req.user, groupIds);
         const courses = await prisma.course.findMany({
-            where: AUDIENCES.includes(audience) ? { audience } : {},
+            where: { ...(AUDIENCES.includes(audience) ? { audience } : {}), ...courseWhere(ids) },
             include: courseInclude,
             orderBy: { createdAt: 'desc' },
         });
-        res.json(courses);
+        res.json(courses.map(c => onlyMyGroups(c, groupIds)));
     } catch (err) {
         console.error('GET /courses error:', err.message);
         res.status(500).json({ message: 'Erreur serveur', error: err.message });
@@ -98,6 +107,7 @@ router.post('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
     try {
         const err = await checkGroupsAudience(groupIds, audience);
         if (err) return res.status(400).json({ message: err });
+        await assertOwnGroups(req.user, groupIds);
 
         const course = await prisma.course.create({
             data: {
@@ -115,6 +125,7 @@ router.post('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
         });
         res.status(201).json(course);
     } catch (err) {
+        if (err.status) return res.status(err.status).json({ message: err.message });
         console.error('POST /courses error:', err.message);
         res.status(500).json({ message: 'Erreur serveur', error: err.message });
     }
@@ -125,7 +136,7 @@ router.post('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
 // ─────────────────────────────────────────────
 
 // POST créer un modul
-router.post('/:id/modules', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.post('/:id/modules', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('course'), async (req, res) => {
     const { titre, description } = req.body;
     try {
         const count = await prisma.module.count({ where: { courseId: parseInt(req.params.id) } });
@@ -145,7 +156,7 @@ router.post('/:id/modules', protect, allowRoles('ADMIN', 'TEACHER'), async (req,
 });
 
 // PUT modifier un module
-router.put('/modules/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.put('/modules/:id', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('module'), async (req, res) => {
     const { titre, description, locked } = req.body;
     try {
         const data = {};
@@ -163,7 +174,7 @@ router.put('/modules/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, 
 });
 
 // PUT réordonner modules
-router.put('/:id/modules/reorder', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.put('/:id/modules/reorder', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('course'), async (req, res) => {
     const { orderedIds } = req.body;
     try {
         await Promise.all(
@@ -178,7 +189,7 @@ router.put('/:id/modules/reorder', protect, allowRoles('ADMIN', 'TEACHER'), asyn
 });
 
 // DELETE supprimer un module
-router.delete('/modules/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.delete('/modules/:id', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('module'), async (req, res) => {
     try {
         const id = parseInt(req.params.id);
         const chapters = await prisma.chapter.findMany({ where: { moduleId: id }, select: { id: true } });
@@ -194,7 +205,7 @@ router.delete('/modules/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (re
 // ─────────────────────────────────────────────
 
 // POST créer un chapitre (dans cours ou dans module)
-router.post('/:id/chapters', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.post('/:id/chapters', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('course'), async (req, res) => {
     const { titre, moduleId } = req.body;
     try {
         const where = moduleId
@@ -217,7 +228,7 @@ router.post('/:id/chapters', protect, allowRoles('ADMIN', 'TEACHER'), async (req
 });
 
 // POST créer un chapitre directement dans un module
-router.post('/modules/:moduleId/chapters', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.post('/modules/:moduleId/chapters', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('module', 'moduleId'), async (req, res) => {
     const { titre } = req.body;
     try {
         const mod = await prisma.module.findUnique({ where: { id: parseInt(req.params.moduleId) } });
@@ -239,7 +250,7 @@ router.post('/modules/:moduleId/chapters', protect, allowRoles('ADMIN', 'TEACHER
 });
 
 // PUT toggle verrouillage chapitre
-router.put('/chapters/:id/toggle', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.put('/chapters/:id/toggle', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('chapter'), async (req, res) => {
     try {
         const chapter = await prisma.chapter.findUnique({
             where: { id: parseInt(req.params.id) },
@@ -259,7 +270,7 @@ router.put('/chapters/:id/toggle', protect, allowRoles('ADMIN', 'TEACHER'), asyn
 });
 
 // PUT réordonner chapitres — FIX: parseInt sur chaque id
-router.put('/:id/chapters/reorder', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.put('/:id/chapters/reorder', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('course'), async (req, res) => {
     const { orderedIds } = req.body;
     try {
         if (!orderedIds || !Array.isArray(orderedIds)) {
@@ -281,7 +292,7 @@ router.put('/:id/chapters/reorder', protect, allowRoles('ADMIN', 'TEACHER'), asy
 });
 
 // DELETE supprimer un chapitre
-router.delete('/chapters/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.delete('/chapters/:id', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('chapter'), async (req, res) => {
     try {
         await deleteChapters([parseInt(req.params.id)]);
         res.json({ message: 'Chapitre supprimé' });
@@ -295,7 +306,7 @@ router.delete('/chapters/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (r
 // ─────────────────────────────────────────────
 
 // POST créer une tâche
-router.post('/chapters/:id/tasks', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.post('/chapters/:id/tasks', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('chapter'), async (req, res) => {
     const { titre, type, contenuUrl, description, scriptContent, scriptLanguage } = req.body;
     try {
         const count = await prisma.task.count({ where: { chapterId: parseInt(req.params.id) } });
@@ -322,7 +333,7 @@ router.post('/chapters/:id/tasks', protect, allowRoles('ADMIN', 'TEACHER'), asyn
 });
 
 // PUT modifier une tâche
-router.put('/tasks/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.put('/tasks/:id', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('task'), async (req, res) => {
     const { titre, type, contenuUrl, description, scriptContent, scriptLanguage, locked, lockedByAdmin } = req.body;
     try {
         const task = await prisma.task.findUnique({
@@ -355,7 +366,7 @@ router.put('/tasks/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, re
 });
 
 // PUT toggle verrouillage tâche
-router.put('/tasks/:id/toggle', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.put('/tasks/:id/toggle', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('task'), async (req, res) => {
     try {
         const task = await prisma.task.findUnique({
             where: { id: parseInt(req.params.id) },
@@ -375,7 +386,7 @@ router.put('/tasks/:id/toggle', protect, allowRoles('ADMIN', 'TEACHER'), async (
 });
 
 // PUT réordonner tâches — FIX: parseInt sur chaque id
-router.put('/chapters/:id/tasks/reorder', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.put('/chapters/:id/tasks/reorder', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('chapter'), async (req, res) => {
     const { orderedIds } = req.body;
     try {
         if (!orderedIds || !Array.isArray(orderedIds)) {
@@ -397,7 +408,7 @@ router.put('/chapters/:id/tasks/reorder', protect, allowRoles('ADMIN', 'TEACHER'
 });
 
 // DELETE supprimer une tâche
-router.delete('/tasks/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.delete('/tasks/:id', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('task'), async (req, res) => {
     try {
         await prisma.task.delete({ where: { id: parseInt(req.params.id) } });
         res.json({ message: 'Tâche supprimée' });
@@ -411,7 +422,7 @@ router.delete('/tasks/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req,
 // ─────────────────────────────────────────────
 
 // POST ajouter questions QCM
-router.post('/tasks/:id/questions', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.post('/tasks/:id/questions', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('task'), async (req, res) => {
     const { questions } = req.body;
     try {
         await prisma.qcmQuestion.deleteMany({ where: { taskId: parseInt(req.params.id) } });
@@ -432,7 +443,7 @@ router.post('/tasks/:id/questions', protect, allowRoles('ADMIN', 'TEACHER'), asy
 });
 
 // GET questions QCM d'une tâche
-router.get('/tasks/:id/questions', protect, staff, async (req, res) => {
+router.get('/tasks/:id/questions', protect, staff, courseGuard('task'), async (req, res) => {
     try {
         const questions = await prisma.qcmQuestion.findMany({
             where:   { taskId: parseInt(req.params.id) },
@@ -451,7 +462,7 @@ router.get('/tasks/:id/questions', protect, staff, async (req, res) => {
 // ni la progression des élèves.
 // body optionnel : { titre, audience }
 // ─────────────────────────────────────────────
-router.post('/:id/duplicate', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.post('/:id/duplicate', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('course'), async (req, res) => {
     const id = parseInt(req.params.id);
     try {
         const src = await prisma.course.findUnique({
@@ -530,14 +541,14 @@ router.post('/:id/duplicate', protect, allowRoles('ADMIN', 'TEACHER'), async (re
 // ─────────────────────────────────────────────
 
 // GET /courses/:id
-router.get('/:id', protect, staff, async (req, res) => {
+router.get('/:id', protect, staff, courseGuard('course'), async (req, res) => {
     try {
         const course = await prisma.course.findUnique({
             where: { id: parseInt(req.params.id) },
             include: courseInclude
         });
         if (!course) return res.status(404).json({ message: 'Cours non trouvé' });
-        res.json(course);
+        res.json(onlyMyGroups(course, await myGroupIds(req.user)));
     } catch (err) {
         console.error('GET /courses/:id error:', err.message);
         res.status(500).json({ message: 'Erreur serveur', error: err.message });
@@ -545,7 +556,7 @@ router.get('/:id', protect, staff, async (req, res) => {
 });
 
 // PUT /courses/:id
-router.put('/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.put('/:id', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('course'), async (req, res) => {
     const { titre, description, niveau, groupIds, lockedByAdmin, coverImage, audience } = req.body;
     const id = parseInt(req.params.id);
     try {
@@ -557,9 +568,16 @@ router.put('/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => 
             return res.status(403).json({ message: 'Seul un administrateur peut verrouiller un cours' });
 
         const newAudience = AUDIENCES.includes(audience) ? audience : existing.audience;
-        const targetGroups = groupIds !== undefined
-            ? groupIds
-            : (await prisma.courseGroup.findMany({ where: { courseId: id }, select: { groupId: true } })).map(c => c.groupId);
+        // Enseignant : il ne modifie que les liaisons avec SES groupes ;
+        // celles des autres enseignants sont conservées telles quelles.
+        const mine = await myGroupIds(req.user);
+        const currentGroups = (await prisma.courseGroup.findMany({ where: { courseId: id }, select: { groupId: true } })).map(c => c.groupId);
+        let newGroups = groupIds;
+        if (groupIds !== undefined && mine !== null) {
+            await assertOwnGroups(req.user, groupIds);
+            newGroups = [...currentGroups.filter(g => !mine.includes(g)), ...groupIds.map(g => parseInt(g))];
+        }
+        const targetGroups = newGroups !== undefined ? newGroups : currentGroups;
         const err = await checkGroupsAudience(targetGroups, newAudience);
         if (err) return res.status(400).json({ message: err });
 
@@ -575,24 +593,25 @@ router.put('/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => 
             }
         });
 
-        if (groupIds !== undefined) {
+        if (newGroups !== undefined) {
             await prisma.$transaction([
                 prisma.courseGroup.deleteMany({ where: { courseId: id } }),
                 prisma.courseGroup.createMany({
-                    data: groupIds.map(gId => ({ courseId: id, groupId: parseInt(gId) })),
+                    data: newGroups.map(gId => ({ courseId: id, groupId: parseInt(gId) })),
                     skipDuplicates: true,
                 }),
             ]);
         }
         res.json(course);
     } catch (err) {
+        if (err.status) return res.status(err.status).json({ message: err.message });
         console.error('PUT /courses/:id error:', err.message);
         res.status(500).json({ message: 'Erreur serveur', error: err.message });
     }
 });
 
 // DELETE /courses/:id
-router.delete('/:id', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
+router.delete('/:id', protect, allowRoles('ADMIN', 'TEACHER'), courseGuard('course'), async (req, res) => {
     const id = parseInt(req.params.id);
     try {
         const course = await prisma.course.findUnique({ where: { id } });

@@ -24,7 +24,7 @@ const Field = ({ label, value, onChange, type = 'text', placeholder, full }) => 
 );
 
 // Formulaire élève (adapté enfant / adulte)
-const StudentForm = ({ form, setForm, audience, groups, otherGroups = [] }) => {
+const StudentForm = ({ form, setForm, audience, groups, otherGroups = [], requireGroup = false }) => {
     const set = (k) => (v) => setForm(f => ({ ...f, [k]: v }));
     const isKid = audience === 'ENFANT';
     return (
@@ -46,7 +46,7 @@ const StudentForm = ({ form, setForm, audience, groups, otherGroups = [] }) => {
             <div style={s.sectionTitle}><Ic name="group" size={14} color="#1A1040" /> Groupe</div>
             <div style={s.fg}>
                 <select style={s.fi} value={form.groupId} onChange={e => set('groupId')(e.target.value)}>
-                    <option value="">— Aucun groupe —</option>
+                    <option value="">{requireGroup ? '— Choisissez un de vos groupes —' : '— Aucun groupe —'}</option>
                     <optgroup label={`Groupes ${AUDIENCES[audience].label.toLowerCase()}`}>
                         {groups.map(g => <option key={g.id} value={g.id}>{g.titre}{g.ville ? ` (${g.ville})` : ''}</option>)}
                     </optgroup>
@@ -340,7 +340,7 @@ export default function Students({ audience = 'ENFANT' }) {
                                 <span style={{ fontSize: '11px', color: '#9CA3AF' }}>(un chiffre est ajouté si déjà pris)</span>
                             </div>
                         )}
-                        <StudentForm form={addForm} setForm={setAddForm} audience={audience} groups={audienceGroups} />
+                        <StudentForm form={addForm} setForm={setAddForm} audience={audience} groups={audienceGroups} requireGroup={!isAdmin} />
                         {formError && <div style={s.formError}>{formError}</div>}
                         <div style={s.modalFoot}>
                             <button style={s.btnO} onClick={() => setShowAdd(false)} disabled={saving}>Annuler</button>
@@ -378,7 +378,7 @@ export default function Students({ audience = 'ENFANT' }) {
                             </div>
                         </div>
 
-                        <StudentForm form={editForm} setForm={setEditForm} audience={audience} groups={audienceGroups}
+                        <StudentForm form={editForm} setForm={setEditForm} audience={audience} groups={audienceGroups} requireGroup={!isAdmin}
                                      otherGroups={groups.filter(g => g.audience !== audience)} />
 
                         <div style={s.sectionTitle}><Ic name="key" size={14} color="#1A1040" /> Mot de passe</div>

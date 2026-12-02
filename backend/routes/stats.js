@@ -3,9 +3,20 @@ const router = express.Router();
 const { protect, allowRoles } = require('../middleware/authMiddleware');
 
 const prisma = require('../lib/prisma');
+const { myGroupIds, myCourseIds } = require('../lib/scope');
 
 router.get('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
     try {
+        // Enseignant : chiffres limités à ses groupes, ses élèves et ses cours
+        const gids = await myGroupIds(req.user);
+        const cids = await myCourseIds(req.user, gids);
+        const mine = gids !== null;
+        const inMyGroups = mine ? { groupId: { in: gids } } : {};
+        const stuW = (extra = {}) => {
+            const cond = { ...extra, ...inMyGroups };
+            return Object.keys(cond).length ? { enrollments: { some: cond } } : {};
+        };
+        const byStudent = mine ? { student: stuW() } : {};
         const [
             totalStudents,
             totalGroups,
@@ -20,19 +31,20 @@ router.get('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
             studentsEnfants,
             studentsAdultes,
         ] = await Promise.all([
-            prisma.student.count(),
-            prisma.group.count(),
-            prisma.user.count({ where: { role: { in: ['TEACHER'] } } }),
-            prisma.course.count(),
-            Promise.all([prisma.homework.count(), prisma.lessonSubmission.count()]).then(([a, b]) => a + b),
+            prisma.student.count({ where: stuW() }),
+            prisma.group.count({ where: mine ? { id: { in: gids } } : {} }),
+            mine ? 0 : prisma.user.count({ where: { role: { in: ['TEACHER'] } } }),
+            prisma.course.count({ where: cids === null ? {} : { id: { in: cids } } }),
+            Promise.all([prisma.homework.count({ where: byStudent }), prisma.lessonSubmission.count({ where: byStudent })]).then(([a, b]) => a + b),
             Promise.all([
-                prisma.homework.count({ where: { statut: 'RENDU' } }),
-                prisma.lessonSubmission.count({ where: { statut: 'RENDU' } }),
+                prisma.homework.count({ where: { statut: 'RENDU', ...byStudent } }),
+                prisma.lessonSubmission.count({ where: { statut: 'RENDU', ...byStudent } }),
             ]).then(([a, b]) => a + b),
-            prisma.payment.aggregate({ _sum: { montant: true } }),
-            prisma.payment.aggregate({ _sum: { montant: true }, where: { statut: 'PAYE' } }),
+            mine ? { _sum: { montant: 0 } } : prisma.payment.aggregate({ _sum: { montant: true } }),
+            mine ? { _sum: { montant: 0 } } : prisma.payment.aggregate({ _sum: { montant: true }, where: { statut: 'PAYE' } }),
             // devoirs rendus sur les leçons (même forme que les anciens devoirs pour le tableau de bord)
             prisma.lessonSubmission.findMany({
+                where: byStudent,
                 take: 5,
                 orderBy: { submittedAt: 'desc' },
                 include: {
@@ -44,6 +56,7 @@ router.get('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
                 student: s.student, task: { titre: s.chapter.titre, type: 'DEVOIR' },
             }))),
             prisma.student.findMany({
+                where: stuW(),
                 take: 5,
                 orderBy: { createdAt: 'desc' },
                 include: {
@@ -51,8 +64,8 @@ router.get('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
                     enrollments: { include: { group: { select: { titre: true, audience: true } } } }
                 }
             }),
-            prisma.student.count({ where: { enrollments: { some: { group: { audience: 'ENFANT' } } } } }),
-            prisma.student.count({ where: { enrollments: { some: { group: { audience: 'ADULTE' } } } } }),
+            prisma.student.count({ where: stuW({ group: { audience: 'ENFANT' } }) }),
+            prisma.student.count({ where: stuW({ group: { audience: 'ADULTE' } }) }),
         ]);
 
         res.json({
@@ -74,4 +87,4 @@ router.get('/', protect, allowRoles('ADMIN', 'TEACHER'), async (req, res) => {
     }
 });
 
-module.exports = router;
+module.exports = router;
